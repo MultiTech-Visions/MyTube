@@ -281,7 +281,7 @@ export class Remote extends EventTarget {
         if (msg.error) throw new ApiError(502, msg.error.code, msg.error.message, msg.error.detail);
         if (msg.closed) throw new ApiError(404, 'SESSION_GONE', 'The server closed the TV session');
         if (typeof msg.seq === 'number') s.cursor = msg.seq;
-        if (msg.ev) this._handleEvent(msg.ev, msg.quiet === true);
+        if (msg.ev) this._handleEvent(msg.ev, msg.quiet === true, msg.age);
         else if (msg.watched) this._emit('watched', msg.watched);
         else if (msg.log) log('server', msg.log, msg.data);
         else if (msg.cmd) log('cmd', `${msg.cmd} ok on server (${msg.ms} ms to YouTube)`, msg.params);
@@ -471,7 +471,10 @@ export class Remote extends EventTarget {
   // ---------------------------------------------------------------------------
 
   /** quiet: an answer to the server's keep-awake ping; applied, but not written to the debug log. */
-  _handleEvent(ev, quiet = false) {
+  /** age: ms since the server received the event (0 for live ones); positions are dated accordingly. */
+  _handleEvent(ev, quiet = false, age = 0) {
+    if (typeof age !== 'number' || !(age >= 0)) throw new Error(`event age must be a number of ms >= 0 (got ${JSON.stringify(age)})`);
+    this._eventAt = Date.now() - age;
     if (this.session && typeof ev.id === 'number' && ev.id > this.session.aid) this.session.aid = ev.id;
     const p = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
     if (ev.name !== 'noop' && !quiet) log('event', `${ev.name} #${ev.id}`, eventData(ev.name, ev.payload));
@@ -497,7 +500,7 @@ export class Remote extends EventTarget {
           const keep = { autoplayMode: pl.autoplayMode, volume: pl.volume, muted: pl.muted };
           this.player = { ...this._emptyPlayer(), ...keep };
         }
-        this.player.updatedAt = Date.now();
+        this.player.updatedAt = this._eventAt;
         this._adFromState(this.player.state);
         this._emit('player');
         return;
@@ -511,7 +514,7 @@ export class Remote extends EventTarget {
         pl.currentTime = num(p.currentTime);
         pl.duration = num(p.duration);
         pl.state = num(p.state);
-        pl.updatedAt = Date.now();
+        pl.updatedAt = this._eventAt;
         this._adFromState(pl.state);
         this._emit('player');
         return;
@@ -537,7 +540,7 @@ export class Remote extends EventTarget {
           adVideoId: typeof p.adVideoId === 'string' ? p.adVideoId : this.ad.adVideoId,
           duration: num(p.duration),
           adTime: num(p.currentTime),
-          adAt: Date.now(),
+          adAt: this._eventAt,
         });
         this._emit('player');
         return;
@@ -548,7 +551,7 @@ export class Remote extends EventTarget {
         if (p.adState === '0' || p.adState === 'AD_STATE_NONE') {
           if (p.currentTime !== '0') this._setAd(this._emptyAd());
         } else {
-          this._setAd({ ...this.ad, active: true, skipEnabled: p.isSkipEnabled === 'true', adTime: num(p.currentTime), adAt: Date.now() });
+          this._setAd({ ...this.ad, active: true, skipEnabled: p.isSkipEnabled === 'true', adTime: num(p.currentTime), adAt: this._eventAt });
         }
         this._emit('player');
         return;
@@ -605,7 +608,7 @@ export class Remote extends EventTarget {
 
   _adFromState(state) {
     if (state === PLAYER_STATE.AD) {
-      if (!this.ad.active) this._setAd({ ...this._emptyAd(), active: true, adAt: Date.now() });
+      if (!this.ad.active) this._setAd({ ...this._emptyAd(), active: true, adAt: this._eventAt });
     } else if (state === PLAYER_STATE.AD_SKIPPED || state === PLAYER_STATE.PLAYING || state === PLAYER_STATE.PAUSED || state === PLAYER_STATE.ENDED || state === PLAYER_STATE.STOPPED) {
       if (this.ad.active) this._setAd(this._emptyAd());
     }
