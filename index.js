@@ -209,6 +209,9 @@ async function api(req, res) {
     case 'POST /api/mix': {
       return sendJson(res, 200, await mix.build(jsonBody(req)));
     }
+    case 'POST /api/videos/info': {
+      return sendJson(res, 200, await mix.videoInfo(jsonBody(req)));
+    }
     case 'POST /api/channels/info': {
       return sendJson(res, 200, await mix.channelInfo(jsonBody(req)));
     }
@@ -246,7 +249,9 @@ async function api(req, res) {
       while (!gone && !s.closed && Date.now() < until) {
         const items = await s.since(cursor, until - Date.now());
         for (const it of items) {
-          res.write(JSON.stringify(it) + '\n');
+          // age: how long ago this happened. A phone that was asleep gets a backlog at once and
+          // must not take an old position report as the position right now.
+          res.write(JSON.stringify({ ...it, age: Date.now() - it.at }) + '\n');
           cursor = it.seq;
         }
         s.lastPhoneAt = Date.now();

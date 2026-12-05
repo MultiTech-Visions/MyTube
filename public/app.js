@@ -6,7 +6,7 @@
  * it: if the TV loses the queue, one tap pushes it back, resuming where the
  * last known position was.
  */
-import { subscriptions as apiSubscriptions, channelVideos as apiChannelVideos, channelPage as apiChannelPage, sendFeedback as apiSendFeedback, mix as apiMix, channelInfo as apiChannelInfo } from './api.js';
+import { subscriptions as apiSubscriptions, channelVideos as apiChannelVideos, channelPage as apiChannelPage, sendFeedback as apiSendFeedback, mix as apiMix, channelInfo as apiChannelInfo, videoInfo as apiVideoInfo } from './api.js';
 import { api, feed as apiFeed, search as apiSearch, watch as apiWatch, comments as apiComments, history as apiHistory, playlists as apiPlaylists, playlist as apiPlaylist, rate as apiRate, saveOptions as apiSaveOptions, editPlaylist as apiEditPlaylist, createPlaylist as apiCreatePlaylist, sponsorSegments as apiSponsorSegments } from './api.js';
 import { store, AD_DEFAULTS } from './store.js';
 import { Remote, PLAYER_STATE } from './lounge.js';
@@ -954,7 +954,63 @@ async function removeFromQueue(index) {
   if (index < Q.currentIndex) Q.currentIndex -= 1;
   if (Q.currentIndex >= Q.items.length) Q.currentIndex = Q.items.length - 1;
   saveQueue();
-  if (remote.connected && tvQueueIsOurs()) await remote.removeVideo(it.videoId);
+  // Also when the TV's queue is its own (built with the controller): otherwise the video would
+  // come straight back from the TV's list.
+  removedFromQueue.set(it.videoId, Date.now());
+  if (remote.connected && (tvQueueIsOurs() || remote.tvQueue.videoIds.includes(it.videoId))) await remote.removeVideo(it.videoId);
+}
+const removedFromQueue = new Map(); // videoId -> when you removed it; not re-adopted from the TV's list for a minute
+
+/**
+ * Videos added on the Xbox itself (controller, the TV's own queue) are in the TV's list but not
+ * in the phone's. Take them over, in the TV's order, so the Queue tab shows what will play.
+ */
+function adoptTvQueue() {
+  const tvIds = remote.tvQueue.videoIds;
+  if (tvIds.length === 0) return;
+  const added = [];
+  tvIds.forEach((videoId, i) => {
+    if (Q.items.some((it) => it.videoId === videoId)) return;
+    const removedAt = removedFromQueue.get(videoId);
+    if (removedAt && Date.now() - removedAt < 60000) return;
+    const known = store.video(videoId);
+    const item = known ? { ...known } : { videoId, title: 'Loading…', channel: '', duration: '', thumbnail: `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg` };
+    item.fromTv = true;
+    // After the nearest earlier video of the TV's list that the phone has; otherwise at the end.
+    let at = Q.items.length;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const k = Q.items.findIndex((it) => it.videoId === tvIds[j]);
+      if (k !== -1) { at = k + 1; break; }
+    }
+    Q.items.splice(at, 0, item);
+    if (at <= Q.currentIndex) Q.currentIndex += 1;
+    added.push(videoId);
+  });
+  if (added.length === 0) return;
+  debug.log('app', `queue: took over ${added.length} video${added.length === 1 ? '' : 's'} added on the TV`, added);
+  saveQueue();
+  nameQueueItems().catch(showError);
+}
+/** Fetches title and channel for queue rows still showing "Loading…" (8 per request, once per video per session). */
+const askedTitles = new Set();
+async function nameQueueItems() {
+  const missing = Q.items.filter((it) => it.title === 'Loading…' && !askedTitles.has(it.videoId)).map((it) => it.videoId);
+  for (let i = 0; i < missing.length; i += 8) {
+    const batch = missing.slice(i, i + 8);
+    for (const id of batch) askedTitles.add(id);
+    const res = await apiVideoInfo(batch);
+    const failed = res.videos.filter((v) => v.error);
+    for (const v of res.videos) {
+      if (v.error) continue;
+      const it = Q.items.find((x) => x.videoId === v.videoId);
+      if (!it) continue;
+      it.title = v.title;
+      it.channel = v.channel;
+      store.rememberVideo(it);
+    }
+    if (failed.length) debug.log('app', `queue: no title for ${failed.length} videos`, failed);
+    saveQueue();
+  }
 }
 
 async function jumpTo(index) {
@@ -2363,6 +2419,7 @@ remote.addEventListener('tvqueue', () => {
     Q.listId = remote.tvQueue.listId;
     store.saveQueue();
   }
+  adoptTvQueue();
   renderQueue();
 });
 let lastVideoId = null;
