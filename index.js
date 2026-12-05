@@ -209,6 +209,9 @@ async function api(req, res) {
     case 'POST /api/mix': {
       return sendJson(res, 200, await mix.build(jsonBody(req)));
     }
+    case 'POST /api/videos/info': {
+      return sendJson(res, 200, await mix.videoInfo(jsonBody(req)));
+    }
     case 'POST /api/channels/info': {
       return sendJson(res, 200, await mix.channelInfo(jsonBody(req)));
     }
