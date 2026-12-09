@@ -12,6 +12,7 @@ import { store, AD_DEFAULTS } from './store.js';
 import { Remote, PLAYER_STATE } from './lounge.js';
 import { icon } from './icons.js';
 import * as debug from './debug.js';
+import * as history from './history.js';
 import { media } from './media.js';
 
 // ---------------------------------------------------------------------------
@@ -86,6 +87,7 @@ const ui = {
 };
 const watchCache = new Map();
 
+history.setErrorHandler(showError); // a failed background save is shown, not swallowed
 const remote = new Remote({
   deviceId: store.deviceId,
   getDeviceName: () => store.settings.deviceName,
@@ -251,15 +253,25 @@ function markCard(node, v) {
   const idx = Q.items.findIndex((it) => it.videoId === v.videoId);
   const playing = idx !== -1 && idx === Q.currentIndex && remote.player.videoId === v.videoId;
   const state = idx === -1 ? '' : playing ? 'playing' : 'queued';
-  const key = state ? `${state}:${idx}` : '';
+  // From the watch history: how far it got (a bar along the bottom of the thumbnail) and, once
+  // most of it was watched or it was marked "already watched", a badge and a dimmed card.
+  const seen = history.get(v.videoId);
+  const pct = seen && typeof seen.watched === 'number' && seen.duration > 0 ? Math.min(100, Math.round((seen.watched / seen.duration) * 100)) : 0;
+  const watched = Boolean(seen) && (seen.off === true || pct >= WATCHED_PCT);
+  const key = `${state ? `${state}:${idx}` : ''}|${seen ? `${watched ? 'w' : 's'}${pct}` : ''}`;
   if (node.dataset.q === key) return;
   node.dataset.q = key;
+  node.classList.toggle('watched', watched);
+  for (const old of node.querySelectorAll('.wbadge, .wbar')) old.remove();
+  if (watched && !state) node.querySelector('.thumb').append(el('span', { class: 'wbadge' }, 'Watched'));
+  if (pct > 0) node.querySelector('.thumb').append(el('span', { class: 'wbar' }, el('span', { style: `width:${pct}%` })));
   node.classList.toggle('inqueue', Boolean(state));
   const thumb = node.querySelector('.thumb');
   const old = thumb.querySelector('.qbadge');
   if (old) old.remove();
   if (state) thumb.append(el('span', { class: `qbadge ${state}` }, state === 'playing' ? '▶ Playing' : `In queue · #${idx + 1}`));
 }
+const WATCHED_PCT = 70; // watched this much of it: shown as "Watched"
 /** Re-marks every card on screen; cheap (only touches cards whose state changed). */
 function markAllCards() {
   for (const node of document.querySelectorAll('.card')) {
@@ -401,7 +413,7 @@ async function refillMix(shown) {
     return;
   }
   const res = await apiMix(seeds);
-  const known = new Set([...shown.map((v) => v.videoId), ...MIX.pool.map((v) => v.videoId), ...store.offFeed(), ...store.taste.plays.map((p) => p.videoId), ...store.taste.hearts.map((h) => h.videoId), ...Q.items.map((it) => it.videoId)]);
+  const known = new Set([...shown.map((v) => v.videoId), ...MIX.pool.map((v) => v.videoId), ...store.offFeed(), ...history.ids(), ...store.taste.plays.map((p) => p.videoId), ...store.taste.hearts.map((h) => h.videoId), ...Q.items.map((it) => it.videoId)]);
   const fresh = res.items.filter((v) => !known.has(v.videoId) && pickAllowed(v));
   MIX.pool.push(...fresh);
   if (fresh.length === 0) MIX.dry = true;
@@ -590,6 +602,7 @@ function markWatched(v) {
   closeSheet();
   const listId = { home: 'feed-list', subs: 'subs-list', search: 'search-list' }[ui.view] || 'feed-list';
   const wasPlayed = store.taste.plays.some((p) => p.videoId === v.videoId);
+  const before = history.get(v.videoId); // to put back exactly on undo
   store.markSeen(v.videoId);
   store.rememberVideo(v);
   store.recordPlay(v.videoId, v.channelId ? v.channelId : null, v.channel ? v.channel : null, v.channelAvatar ? v.channelAvatar : null);
@@ -599,7 +612,8 @@ function markWatched(v) {
   offerUndo({
     text: `Already watched: ${v.title}`,
     revert: () => {
-      store.unmarkSeen(v.videoId);
+      history.remove(v.videoId);
+      if (before) history.note(before);
       if (!wasPlayed) { store.taste.plays = store.taste.plays.filter((p) => p.videoId !== v.videoId); store.saveTaste(); }
       rerenderList(listId);
       debug.log('app', `undo: ${v.videoId} no longer marked watched`);
@@ -1485,7 +1499,10 @@ remote.addEventListener('ad', (e) => {
 });
 remote.addEventListener('notice', (e) => toast(e.detail.message));
 // How far the TV got in a video; feeds the weights behind MyTube's own picks.
-remote.addEventListener('watched', (e) => store.noteWatched(e.detail.videoId, e.detail.seconds, e.detail.duration));
+remote.addEventListener('watched', (e) => {
+  store.noteWatched(e.detail.videoId, e.detail.seconds, e.detail.duration);
+  markAllCards();
+});
 
 /** Manual dodge (overlay button): the server does the reload. */
 async function dodgeAd() {
@@ -2644,7 +2661,7 @@ function renderTvView() {
     el('div', { class: 'panel' },
       el('h3', {}, 'Reset'),
       el('div', { class: 'row' },
-        el('button', { class: 'btn ghost danger', onclick: () => { if (confirm('Forget everything (TV, cookies, queue)?')) { store.clearAll(); location.reload(); } } }, 'Clear all app data')
+        el('button', { class: 'btn ghost danger', onclick: guard(async () => { if (!confirm('Forget everything (TV, cookies, queue, watch history)?')) return; await store.clearAll(); location.reload(); }) }, 'Clear all app data')
       ),
       el('p', {}, `Remote id ${store.deviceId.slice(0, 8)} · MyTube`)
     )
@@ -2919,14 +2936,43 @@ function renderTuneView() {
     )
   );
 
+  // --- Watch history (unlimited; one record per video in the phone's database)
+  const importFile = el('input', { type: 'file', accept: 'application/json,.json', style: 'display:none', onchange: guard(async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const n = await history.importAll(JSON.parse(await file.text()));
+    debug.log('app', `tune: restored ${n} history entries from ${file.name}`);
+    toast(`Restored ${n} entries; history now has ${history.size()}`);
+    markAllCards();
+    renderTuneView();
+  }) });
+  panels.push(
+    el('div', { class: 'panel' },
+      el('h3', {}, 'Watch history'),
+      el('div', { class: 'kv' }, 'Videos remembered', el('b', {}, String(history.size()))),
+      el('p', {}, 'Every video that played or that you marked already watched, with how far it got. No limit. It marks cards as Watched, and keeps watched videos out of MyTube\'s picks. It lives in this phone\'s browser storage: clearing the site\'s data or uninstalling the app erases it, so save a backup now and then.'),
+      el('div', { class: 'row' },
+        el('button', { class: 'btn ghost small', disabled: history.size() === 0, onclick: guard(() => {
+          const blob = new Blob([JSON.stringify(history.exportAll())], { type: 'application/json' });
+          const a = el('a', { href: URL.createObjectURL(blob), download: `mytube-history-${new Date().toISOString().slice(0, 10)}.json` });
+          document.body.append(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+          debug.log('app', `tune: saved a backup of ${history.size()} history entries`);
+        }) }, 'Save backup'),
+        el('button', { class: 'btn ghost small', onclick: () => importFile.click() }, 'Restore backup'),
+        importFile
+      )
+    )
+  );
+
   // --- Hidden videos + reset
   panels.push(
     el('div', { class: 'panel' },
       el('h3', {}, 'Hidden videos and reset'),
       el('div', { class: 'kv' }, 'Videos you swiped away or hid', el('b', {}, String(store.hidden.length))),
-      el('div', { class: 'kv' }, 'Videos you marked already watched', el('b', {}, String(store.seen.length))),
+      el('div', { class: 'kv' }, 'Videos you marked already watched', el('b', {}, String(history.offCount()))),
       el('div', { class: 'row' },
-        el('button', { class: 'btn ghost small', disabled: store.seen.length === 0, onclick: () => { if (!confirm(`Let all ${store.seen.length} videos marked already watched show up again?`)) return; for (const id of store.seen.slice()) store.unmarkSeen(id); debug.log('app', 'tune: cleared already-watched marks'); renderTuneView(); } }, 'Clear watched marks'),
+        el('button', { class: 'btn ghost small', disabled: history.offCount() === 0, onclick: () => { if (!confirm(`Let all ${history.offCount()} videos marked already watched show up again?`)) return; history.clearOff().catch(showError); debug.log('app', 'tune: cleared already-watched marks'); renderTuneView(); } }, 'Clear watched marks'),
         el('button', { class: 'btn ghost small', disabled: store.hidden.length === 0, onclick: () => { if (!confirm(`Let all ${store.hidden.length} hidden videos show up again?`)) return; for (const id of store.hidden.slice()) store.unhide(id); debug.log('app', 'tune: unhid all videos'); renderTuneView(); } }, 'Unhide all'),
         el('button', { class: 'btn ghost small danger', onclick: () => { if (!confirm('Erase everything on this page: watched videos, the excluded-videos list, discovered channels, pins, blocks and keywords?')) return; store.resetTaste(); MIX.pool = []; debug.log('app', 'tune: reset everything'); renderTuneView(); } }, 'Reset everything here')
       )

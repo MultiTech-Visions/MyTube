@@ -403,3 +403,10 @@ body.has-mini .undo { bottom: calc(var(--nav-h) + var(--mini-h) + 12px + var(--s
 .ptr.ready { color: var(--text); }
 #np-tune { padding-top: 0; }
 #np-tune .pill.on { background: #ff8a80; color: #000; }
+
+/* Watch history on cards */
+.wbadge { position: absolute; left: 8px; top: 8px; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: 700; color: #fff; background: rgba(0,0,0,.8); }
+.wbar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255,255,255,.3); }
+.wbar span { display: block; height: 100%; background: var(--red); }
+.card.watched .thumb img { opacity: .45; }
+.card.watched .card-title { color: var(--text-2); }
