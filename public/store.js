@@ -4,7 +4,11 @@
  * erase them. Corrupt JSON throws on purpose; only a missing key gets its
  * initial value.
  */
-const KEYS = { hidden: 'mytube.hidden', settings: 'mytube.settings', queue: 'mytube.queue', lastKnown: 'mytube.lastKnown', deviceId: 'mytube.deviceId', videos: 'mytube.videos', taste: 'mytube.taste', seen: 'mytube.seen', profiles: 'mytube.profiles' };
+import * as history from './history.js';
+
+await history.ready; // the watch history is read synchronously everywhere below and in the app
+
+const KEYS = { hidden: 'mytube.hidden', settings: 'mytube.settings', queue: 'mytube.queue', lastKnown: 'mytube.lastKnown', deviceId: 'mytube.deviceId', videos: 'mytube.videos', taste: 'mytube.taste', profiles: 'mytube.profiles' };
 
 function load(key, initial) {
   const raw = localStorage.getItem(key);
@@ -199,12 +203,16 @@ export const store = {
     const plays = this.taste.plays.filter((p) => p.videoId !== videoId);
     // A later report without the channel must not erase a channel learned earlier.
     plays.unshift({ ...(before ? before : {}), videoId, channelId: channelId || (before ? before.channelId : null), at: Date.now() });
+    // The profile keeps its newest 150 as starting points for picks; the full record of what was
+    // watched is the history, which has no limit.
     this.taste.plays = plays.slice(0, 150);
     if (channelId && channelName) this.taste.names[channelId] = channelName;
     this.saveTaste();
+    history.note({ videoId, at: Date.now(), channelId: channelId || (before ? before.channelId : null) });
   },
   /** How far the TV got in a video (from the server). Only ever raises the stored value. */
   noteWatched(videoId, seconds, duration) {
+    history.note({ videoId, at: Date.now(), watched: seconds, duration });
     const play = this.taste.plays.find((p) => p.videoId === videoId);
     if (!play) return;
     if (typeof play.watched === 'number' && play.watched >= seconds) return;
@@ -243,28 +251,23 @@ export const store = {
 
   /**
    * Videos you marked "already watched": kept off Home, Subs and Search like hidden ones, but
-   * not a negative signal (no hide count against the channel). One list for all profiles.
+   * not a negative signal (no hide count against the channel). They are entries of the watch
+   * history (history.js) flagged `off`; one history for all profiles.
    */
-  seen: load(KEYS.seen, []),
   markSeen(videoId) {
-    if (this.seen.includes(videoId)) return;
-    this.seen.push(videoId);
-    if (this.seen.length > 5000) this.seen.splice(0, this.seen.length - 5000);
-    save(KEYS.seen, this.seen);
+    history.note({ videoId, at: Date.now(), off: true });
   },
   unmarkSeen(videoId) {
-    const i = this.seen.indexOf(videoId);
-    if (i === -1) return;
-    this.seen.splice(i, 1);
-    save(KEYS.seen, this.seen);
+    history.note({ videoId, off: false });
   },
-  /** Every video that must not be listed as a suggestion: hidden or already watched. */
+  /** Every video that must not be listed as a suggestion: hidden or marked already watched. */
   offFeed() {
-    return [...this.hidden, ...this.seen];
+    return [...this.hidden, ...history.offIds()];
   },
 
-  clearAll() {
+  async clearAll() {
     for (const k of Object.keys(localStorage)) if (k.startsWith('mytube.')) localStorage.removeItem(k);
+    await history.wipe();
   },
 };
 
@@ -310,5 +313,22 @@ if (!store.settings.keepAwakeOffOnce) {
 if (!store.settings.dodgeBackOnce) {
   store.settings.ads.dodgeOffset = -2;
   store.settings.dodgeBackOnce = true;
+  store.saveSettings();
+}
+
+// The watch history used to be only each profile's newest 150 plays plus a separate "already
+// watched" list. Both are copied into the unlimited history once; the old list is then dropped.
+if (!store.settings.historyMovedOnce) {
+  const old = [];
+  for (const p of store.profiles.list) {
+    for (const play of store.tasteOf(p.id).plays) {
+      old.push({ videoId: play.videoId, at: play.at, channelId: play.channelId, ...(typeof play.watched === 'number' ? { watched: play.watched, duration: play.duration } : {}) });
+    }
+  }
+  const oldSeen = localStorage.getItem('mytube.seen');
+  if (oldSeen !== null) for (const videoId of JSON.parse(oldSeen)) old.push({ videoId, off: true });
+  await history.noteMany(old); // stored for certain before the old list is dropped
+  localStorage.removeItem('mytube.seen');
+  store.settings.historyMovedOnce = true;
   store.saveSettings();
 }
