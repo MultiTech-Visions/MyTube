@@ -1047,6 +1047,64 @@ function move(index, delta) {
   else if (Q.currentIndex === j) Q.currentIndex = index;
   ui.stale = tvQueueIsOurs();
   saveQueue();
+  scheduleOrderSync();
+}
+
+const ORDER_SYNC_WAIT_MS = 2000; // after the last move, so several moves go out as one change
+const ORDER_SYNC_MAX_COMMANDS = 14; // more than this (about 17 s of commands) is left to "Push to TV"
+let orderTimer = null;
+function scheduleOrderSync() {
+  clearTimeout(orderTimer);
+  orderTimer = setTimeout(() => syncOrder().catch(showError), ORDER_SYNC_WAIT_MS);
+}
+/** What plays after the current video: on the phone, and on the TV. null when they cannot be compared. */
+function upcoming() {
+  const cur = remote.player.videoId;
+  const local = Q.items.map((it) => it.videoId);
+  const tv = remote.tvQueue.videoIds;
+  const li = local.indexOf(cur);
+  const ti = tv.indexOf(cur);
+  if (!cur || li === -1 || ti === -1) return null;
+  return { want: local.slice(li + 1), have: tv.slice(ti + 1), played: tv.slice(0, ti) };
+}
+/**
+ * Puts the phone's order of the UPCOMING videos on the TV without touching the one playing.
+ * The TV has no "move" command, only remove, add-at-end and play-next, so from the first
+ * position that differs the TV's remaining videos are removed and the phone's are added in order.
+ */
+async function syncOrder() {
+  if (!remote.connected) return;
+  if (ui.syncingOrder) { scheduleOrderSync(); return; }
+  const u = upcoming();
+  if (!u) {
+    debug.log('app', 'queue order: the playing video is not in both lists, so the order cannot be sent piecemeal; use Push to TV');
+    return;
+  }
+  let k = 0;
+  while (k < u.want.length && k < u.have.length && u.want[k] === u.have[k]) k += 1;
+  const add = u.want.slice(k);
+  const remove = [...u.have.slice(k), ...add.filter((id) => u.played.includes(id))];
+  const commands = remove.length + add.length;
+  if (commands === 0) {
+    ui.stale = false;
+    renderQueue();
+    return;
+  }
+  if (commands > ORDER_SYNC_MAX_COMMANDS) {
+    debug.log('app', `queue order: ${commands} commands needed, more than ${ORDER_SYNC_MAX_COMMANDS}; left to Push to TV`);
+    return;
+  }
+  debug.log('app', `queue order: sending to the TV (${remove.length} removed, ${add.length} added back in order)`, { remove, add });
+  ui.syncingOrder = true;
+  renderQueue();
+  try {
+    for (const id of remove) await remote.removeVideo(id);
+    for (const id of add) await remote.addVideo(id);
+    ui.stale = false;
+  } finally {
+    ui.syncingOrder = false;
+    renderQueue();
+  }
 }
 
 /** Empties the local queue. The TV keeps playing whatever is on it now. */
@@ -1155,17 +1213,23 @@ function renderQueue() {
   const notice = $('#queue-notice');
   const pushBtn = $('#btn-queue-push');
   const tvEmpty = remote.connected && ui.owned && remote.tvQueue.videoIds.length === 0 && !remote.player.videoId && Q.items.length > 0;
-  const tvDiffers = remote.connected && ui.owned && remote.player.videoId && remote.tvQueue.videoIds.length > 0 && remote.tvQueue.videoIds.join() !== Q.items.map((it) => it.videoId).join();
+  // Only what is still to play matters: the order of videos already played cannot be changed on the TV.
+  const next = remote.connected && ui.owned ? upcoming() : null;
+  const tvDiffers = Boolean(next) && next.want.join() !== next.have.join();
   pushBtn.hidden = !(remote.connected && Q.items.length > 0);
   if (tvEmpty) {
     if (notice.hidden) debug.log('app', 'TV reports an empty queue while the phone has one — offering Restore', { local: Q.items.map((it) => it.videoId), tvQueue: remote.tvQueue });
     notice.hidden = false;
     notice.className = 'notice warn';
     notice.replaceChildren(el('span', {}, 'The TV lost the queue. Your copy is safe here.'), el('button', { class: 'btn small', onclick: guard(restoreQueue) }, 'Restore on TV'));
+  } else if (ui.syncingOrder) {
+    notice.hidden = false;
+    notice.className = 'notice';
+    notice.replaceChildren(el('span', {}, 'Sending the new order to the TV…'));
   } else if (ui.stale || tvDiffers) {
     notice.hidden = false;
     notice.className = 'notice';
-    notice.replaceChildren(el('span', {}, 'This order is not on the TV yet. Pushing restarts the current video at the same position.'), el('button', { class: 'btn small', onclick: guard(() => pushQueue(Math.max(0, Q.currentIndex), remote.estimatedTime())) }, 'Push'));
+    notice.replaceChildren(el('span', {}, 'This order is not on the TV yet (small changes are sent by themselves after 2 seconds). Pushing restarts the current video at the same position.'), el('button', { class: 'btn small', onclick: guard(() => pushQueue(Math.max(0, Q.currentIndex), remote.estimatedTime())) }, 'Push'));
   } else {
     notice.hidden = true;
   }
@@ -1458,13 +1522,9 @@ async function shutDown() {
   toast('Shut down. Queue cleared, the server will sleep now.');
 }
 $('#np-done').addEventListener('click', guard(shutDown));
-// Controller buttons on the TV (B, arrows, A), for pop-ups the playback commands cannot close.
-for (const b of document.querySelectorAll('#np-pad [data-key]')) b.addEventListener('click', guard(() => remote.dpad(b.dataset.key)));
-$('#np-closepop').addEventListener('click', guard(async () => {
-  await remote.dpad('DOWN');
-  await new Promise((r) => setTimeout(r, 400)); // let the TV move the highlight to the X first
-  await remote.dpad('ENTER');
-}));
+// Skip ahead by 10 s, 30 s or a minute.
+for (const b of document.querySelectorAll('#np-skips [data-skip]')) b.addEventListener('click', guard(() => remote.seekBy(Number(b.dataset.skip))));
+
 
 // ---------------------------------------------------------------------------
 // Ad strategies: auto-skip, dodge (exit + reload), mute, SponsorBlock
