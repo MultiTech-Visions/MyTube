@@ -858,6 +858,7 @@ async function pushQueue(index, seconds) {
   debug.log('app', `pushQueue: ${Q.items.length} videos, start #${index + 1} at ${Math.floor(seconds)}s`, Q.items.map((it) => it.videoId));
   if (seconds > 0) armSeek(Q.items[index].videoId, seconds);
   else pendingSeek = null;
+  expectSwitchUntil = Date.now() + SWITCH_GRACE_MS;
   await remote.setPlaylist(Q.items.map((it) => it.videoId), index, seconds);
   ui.owned = true;
   ui.stale = false;
@@ -878,6 +879,7 @@ async function playNow(v) {
   store.rememberVideo(v);
   removeDuplicate(v.videoId);
   const at = insertAfterCurrent(queueItem(v));
+  expectSwitchUntil = Date.now() + SWITCH_GRACE_MS; // the TV still shows the previous video for a moment
   Q.currentIndex = at;
   saveQueue();
   toast(`Starting on TV: ${v.title}`);
@@ -1003,6 +1005,7 @@ function adoptTvQueue() {
   if (added.length === 0) return;
   debug.log('app', `queue: took over ${added.length} video${added.length === 1 ? '' : 's'} added on the TV`, added);
   saveQueue();
+  alignCurrent(); // the TV may already be playing one of them
   nameQueueItems().catch(showError);
 }
 /** Fetches title and channel for queue rows still showing "Loading…" (8 per request, once per video per session). */
@@ -1123,17 +1126,33 @@ function clearQueue() {
 }
 
 /** The TV told us what it is playing: line our index up with it. */
+/**
+ * Points the queue's "current" marker at the video the TV is on. Returns false when that video
+ * is not in the queue (nothing is changed then).
+ */
+function alignCurrent() {
+  const videoId = remote.player.videoId;
+  if (!videoId) return false;
+  const cur = Q.items[Q.currentIndex];
+  if (cur && cur.videoId === videoId) return true; // already on it (also keeps a second copy of the same video selected)
+  const i = Q.items.findIndex((it) => it.videoId === videoId);
+  if (i === -1) return false;
+  debug.log('app', `queue: current item is now #${i + 1} (${videoId}), was #${Q.currentIndex + 1}`);
+  Q.currentIndex = i;
+  saveQueue();
+  return true;
+}
+/**
+ * Until this time the TV is expected to still show the previous video (a queue item was just
+ * tapped and the TV has not switched yet), so its reports do not move the marker back.
+ */
+let expectSwitchUntil = 0;
+const SWITCH_GRACE_MS = 8000;
+
 function syncCurrentFromTv() {
   const pl = remote.player;
   if (!pl.videoId) return;
-  const i = Q.items.findIndex((it) => it.videoId === pl.videoId);
-  if (i !== -1) {
-    if (Q.currentIndex !== i) {
-      Q.currentIndex = i;
-      saveQueue();
-    }
-    return;
-  }
+  if (alignCurrent()) return;
   // Something we did not queue is on the TV (autoplay, or picked with the controller). It is added
   // to the list only once it has really been playing for a few seconds: on (re)connect and on a
   // reload the Xbox briefly reports a video it remembers from earlier (its home-screen preview,
@@ -1147,7 +1166,13 @@ function syncCurrentFromTv() {
       debug.log('app', `TV showed ${videoId} (not in the queue) only briefly; not adding it`, { nowOnTv: now.videoId, state: now.state });
       return;
     }
-    if (Q.items.some((it) => it.videoId === videoId)) return;
+    if (Q.items.some((it) => it.videoId === videoId)) {
+      // Taken over from the TV's list in the meantime (adoptTvQueue). It is in the queue now, but
+      // nothing had marked it as the one playing: this used to leave the highlight on the old video.
+      recordTvPlay(videoId);
+      alignCurrent();
+      return;
+    }
     debug.log('app', `TV is playing ${videoId}, which is not in the local queue; inserting it`, { tvQueue: remote.tvQueue });
     recordTvPlay(videoId);
     const known = store.video(videoId);
@@ -2518,6 +2543,8 @@ remote.addEventListener('player', () => {
       if (ADS().sponsorBlock) loadSponsorSegments(pl.videoId).catch(showError);
     }
   }
+  // Whatever else happened, the marker follows the TV: a missed change corrects itself on the next report.
+  if (pl.videoId && Date.now() > expectSwitchUntil) alignCurrent();
   applyPendingSeek();
   syncMedia();
   rememberPosition();
