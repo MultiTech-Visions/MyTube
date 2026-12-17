@@ -12,7 +12,7 @@ import { store, AD_DEFAULTS } from './store.js';
 import { Remote, PLAYER_STATE } from './lounge.js';
 import { icon } from './icons.js';
 import * as debug from './debug.js';
-import * as history from './history.js';
+import * as watchHistory from './history.js'; // not `history`: that name is the browser's own (pushState, back)
 import { media } from './media.js';
 
 // ---------------------------------------------------------------------------
@@ -87,7 +87,7 @@ const ui = {
 };
 const watchCache = new Map();
 
-history.setErrorHandler(showError); // a failed background save is shown, not swallowed
+watchHistory.setErrorHandler(showError); // a failed background save is shown, not swallowed
 const remote = new Remote({
   deviceId: store.deviceId,
   getDeviceName: () => store.settings.deviceName,
@@ -255,7 +255,7 @@ function markCard(node, v) {
   const state = idx === -1 ? '' : playing ? 'playing' : 'queued';
   // From the watch history: how far it got (a bar along the bottom of the thumbnail) and, once
   // most of it was watched or it was marked "already watched", a badge and a dimmed card.
-  const seen = history.get(v.videoId);
+  const seen = watchHistory.get(v.videoId);
   const pct = seen && typeof seen.watched === 'number' && seen.duration > 0 ? Math.min(100, Math.round((seen.watched / seen.duration) * 100)) : 0;
   const watched = Boolean(seen) && (seen.off === true || pct >= WATCHED_PCT);
   const key = `${state ? `${state}:${idx}` : ''}|${seen ? `${watched ? 'w' : 's'}${pct}` : ''}`;
@@ -413,7 +413,7 @@ async function refillMix(shown) {
     return;
   }
   const res = await apiMix(seeds);
-  const known = new Set([...shown.map((v) => v.videoId), ...MIX.pool.map((v) => v.videoId), ...store.offFeed(), ...history.ids(), ...store.taste.plays.map((p) => p.videoId), ...store.taste.hearts.map((h) => h.videoId), ...Q.items.map((it) => it.videoId)]);
+  const known = new Set([...shown.map((v) => v.videoId), ...MIX.pool.map((v) => v.videoId), ...store.offFeed(), ...watchHistory.ids(), ...store.taste.plays.map((p) => p.videoId), ...store.taste.hearts.map((h) => h.videoId), ...Q.items.map((it) => it.videoId)]);
   const fresh = res.items.filter((v) => !known.has(v.videoId) && pickAllowed(v));
   MIX.pool.push(...fresh);
   if (fresh.length === 0) MIX.dry = true;
@@ -602,7 +602,7 @@ function markWatched(v) {
   closeSheet();
   const listId = { home: 'feed-list', subs: 'subs-list', search: 'search-list' }[ui.view] || 'feed-list';
   const wasPlayed = store.taste.plays.some((p) => p.videoId === v.videoId);
-  const before = history.get(v.videoId); // to put back exactly on undo
+  const before = watchHistory.get(v.videoId); // to put back exactly on undo
   store.markSeen(v.videoId);
   store.rememberVideo(v);
   store.recordPlay(v.videoId, v.channelId ? v.channelId : null, v.channel ? v.channel : null, v.channelAvatar ? v.channelAvatar : null);
@@ -612,8 +612,8 @@ function markWatched(v) {
   offerUndo({
     text: `Already watched: ${v.title}`,
     revert: () => {
-      history.remove(v.videoId);
-      if (before) history.note(before);
+      watchHistory.remove(v.videoId);
+      if (before) watchHistory.note(before);
       if (!wasPlayed) { store.taste.plays = store.taste.plays.filter((p) => p.videoId !== v.videoId); store.saveTaste(); }
       rerenderList(listId);
       debug.log('app', `undo: ${v.videoId} no longer marked watched`);
@@ -3027,24 +3027,24 @@ function renderTuneView() {
   const importFile = el('input', { type: 'file', accept: 'application/json,.json', style: 'display:none', onchange: guard(async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const n = await history.importAll(JSON.parse(await file.text()));
+    const n = await watchHistory.importAll(JSON.parse(await file.text()));
     debug.log('app', `tune: restored ${n} history entries from ${file.name}`);
-    toast(`Restored ${n} entries; history now has ${history.size()}`);
+    toast(`Restored ${n} entries; history now has ${watchHistory.size()}`);
     markAllCards();
     renderTuneView();
   }) });
   panels.push(
     el('div', { class: 'panel' },
       el('h3', {}, 'Watch history'),
-      el('div', { class: 'kv' }, 'Videos remembered', el('b', {}, String(history.size()))),
+      el('div', { class: 'kv' }, 'Videos remembered', el('b', {}, String(watchHistory.size()))),
       el('p', {}, 'Every video that played or that you marked already watched, with how far it got. No limit. It marks cards as Watched, and keeps watched videos out of MyTube\'s picks. It lives in this phone\'s browser storage: clearing the site\'s data or uninstalling the app erases it, so save a backup now and then.'),
       el('div', { class: 'row' },
-        el('button', { class: 'btn ghost small', disabled: history.size() === 0, onclick: guard(() => {
-          const blob = new Blob([JSON.stringify(history.exportAll())], { type: 'application/json' });
+        el('button', { class: 'btn ghost small', disabled: watchHistory.size() === 0, onclick: guard(() => {
+          const blob = new Blob([JSON.stringify(watchHistory.exportAll())], { type: 'application/json' });
           const a = el('a', { href: URL.createObjectURL(blob), download: `mytube-history-${new Date().toISOString().slice(0, 10)}.json` });
           document.body.append(a); a.click(); a.remove();
           setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-          debug.log('app', `tune: saved a backup of ${history.size()} history entries`);
+          debug.log('app', `tune: saved a backup of ${watchHistory.size()} history entries`);
         }) }, 'Save backup'),
         el('button', { class: 'btn ghost small', onclick: () => importFile.click() }, 'Restore backup'),
         importFile
@@ -3057,9 +3057,9 @@ function renderTuneView() {
     el('div', { class: 'panel' },
       el('h3', {}, 'Hidden videos and reset'),
       el('div', { class: 'kv' }, 'Videos you swiped away or hid', el('b', {}, String(store.hidden.length))),
-      el('div', { class: 'kv' }, 'Videos you marked already watched', el('b', {}, String(history.offCount()))),
+      el('div', { class: 'kv' }, 'Videos you marked already watched', el('b', {}, String(watchHistory.offCount()))),
       el('div', { class: 'row' },
-        el('button', { class: 'btn ghost small', disabled: history.offCount() === 0, onclick: () => { if (!confirm(`Let all ${history.offCount()} videos marked already watched show up again?`)) return; history.clearOff().catch(showError); debug.log('app', 'tune: cleared already-watched marks'); renderTuneView(); } }, 'Clear watched marks'),
+        el('button', { class: 'btn ghost small', disabled: watchHistory.offCount() === 0, onclick: () => { if (!confirm(`Let all ${watchHistory.offCount()} videos marked already watched show up again?`)) return; watchHistory.clearOff().catch(showError); debug.log('app', 'tune: cleared already-watched marks'); renderTuneView(); } }, 'Clear watched marks'),
         el('button', { class: 'btn ghost small', disabled: store.hidden.length === 0, onclick: () => { if (!confirm(`Let all ${store.hidden.length} hidden videos show up again?`)) return; for (const id of store.hidden.slice()) store.unhide(id); debug.log('app', 'tune: unhid all videos'); renderTuneView(); } }, 'Unhide all'),
         el('button', { class: 'btn ghost small danger', onclick: () => { if (!confirm('Erase everything on this page: watched videos, the excluded-videos list, discovered channels, pins, blocks and keywords?')) return; store.resetTaste(); MIX.pool = []; debug.log('app', 'tune: reset everything'); renderTuneView(); } }, 'Reset everything here')
       )
