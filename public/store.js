@@ -4,9 +4,9 @@
  * erase them. Corrupt JSON throws on purpose; only a missing key gets its
  * initial value.
  */
-import * as history from './history.js';
+import * as watchHistory from './history.js'; // not `history`: that name is the browser's own (pushState, back)
 
-await history.ready; // the watch history is read synchronously everywhere below and in the app
+await watchHistory.ready; // the watch history is read synchronously everywhere below and in the app
 
 const KEYS = { hidden: 'mytube.hidden', settings: 'mytube.settings', queue: 'mytube.queue', lastKnown: 'mytube.lastKnown', deviceId: 'mytube.deviceId', videos: 'mytube.videos', taste: 'mytube.taste', profiles: 'mytube.profiles' };
 
@@ -208,11 +208,11 @@ export const store = {
     this.taste.plays = plays.slice(0, 150);
     if (channelId && channelName) this.taste.names[channelId] = channelName;
     this.saveTaste();
-    history.note({ videoId, at: Date.now(), channelId: channelId || (before ? before.channelId : null) });
+    watchHistory.note({ videoId, at: Date.now(), channelId: channelId || (before ? before.channelId : null) });
   },
   /** How far the TV got in a video (from the server). Only ever raises the stored value. */
   noteWatched(videoId, seconds, duration) {
-    history.note({ videoId, at: Date.now(), watched: seconds, duration });
+    watchHistory.note({ videoId, at: Date.now(), watched: seconds, duration });
     const play = this.taste.plays.find((p) => p.videoId === videoId);
     if (!play) return;
     if (typeof play.watched === 'number' && play.watched >= seconds) return;
@@ -255,19 +255,19 @@ export const store = {
    * history (history.js) flagged `off`; one history for all profiles.
    */
   markSeen(videoId) {
-    history.note({ videoId, at: Date.now(), off: true });
+    watchHistory.note({ videoId, at: Date.now(), off: true });
   },
   unmarkSeen(videoId) {
-    history.note({ videoId, off: false });
+    watchHistory.note({ videoId, off: false });
   },
   /** Every video that must not be listed as a suggestion: hidden or marked already watched. */
   offFeed() {
-    return [...this.hidden, ...history.offIds()];
+    return [...this.hidden, ...watchHistory.offIds()];
   },
 
   async clearAll() {
     for (const k of Object.keys(localStorage)) if (k.startsWith('mytube.')) localStorage.removeItem(k);
-    await history.wipe();
+    await watchHistory.wipe();
   },
 };
 
@@ -327,7 +327,7 @@ if (!store.settings.historyMovedOnce) {
   }
   const oldSeen = localStorage.getItem('mytube.seen');
   if (oldSeen !== null) for (const videoId of JSON.parse(oldSeen)) old.push({ videoId, off: true });
-  await history.noteMany(old); // stored for certain before the old list is dropped
+  await watchHistory.noteMany(old); // stored for certain before the old list is dropped
   localStorage.removeItem('mytube.seen');
   store.settings.historyMovedOnce = true;
   store.saveSettings();
