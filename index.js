@@ -19,7 +19,7 @@
  *   GET  /api/sponsorblock      SponsorBlock segments       ?id=
  *   POST /api/lounge/pair       { code }                     -> screen + lounge token
  *   POST /api/lounge/refresh    { screenId }                 -> new lounge token
- *   POST /api/lounge/availability { loungeToken }            -> { online }
+ *   POST /api/lounge/availability { screens:[{screenId,loungeToken}] } -> { screens:[{screenId,online,status,…}] }
  *   POST /api/lounge/disconnect { ...session }               -> tells the TV this remote left
  *   POST /api/lounge/connect    { loungeToken, deviceId, name, rid }
  *   GET  /api/lounge/events     ?loungeToken&deviceId&name&sid&gsessionid&aid   (NDJSON stream)
@@ -300,7 +300,14 @@ async function api(req, res) {
     }
     case 'POST /api/lounge/availability': {
       const body = jsonBody(req);
-      return sendJson(res, 200, await lounge.availability(requireString(body, 'loungeToken', 'body')));
+      const screens = body.screens;
+      if (!Array.isArray(screens) || screens.length === 0 || screens.length > 6) throw new HttpError(400, 'BAD_REQUEST', 'body.screens must list 1 to 6 linked TVs');
+      for (const s of screens) {
+        if (!s || typeof s !== 'object') throw new HttpError(400, 'BAD_REQUEST', 'body.screens entries must be objects');
+        requireString(s, 'screenId', 'screens[]');
+        requireString(s, 'loungeToken', 'screens[]');
+      }
+      return sendJson(res, 200, { screens: await lounge.availability(screens) });
     }
     case 'POST /api/lounge/disconnect': {
       return sendJson(res, 200, await lounge.disconnect(sessionFrom(jsonBody(req), { needChannel: true })));
