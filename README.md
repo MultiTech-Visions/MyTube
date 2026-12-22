@@ -71,6 +71,15 @@ with its own topics, blocks, pins, starting videos, don't-use list, mix and
 profile. With more than one profile a switcher also shows at the top of
 Home; switching rebuilds Home from that profile.
 
+**Several TVs.** Link each TV once with its own code (TV tab → Add another
+TV); any device whose YouTube app offers "Link with TV code" works, not only
+the Xbox. The TV tab lists them with which one is in use and which are on.
+When the app opens or comes back to the front, and the TV in use is not on
+while exactly one other is, MyTube switches to that one by itself ("Use
+whichever TV is on", on by default); **Use** switches by hand. The phone's
+queue stays as it is across a switch; the server's connection to the TV
+used before is closed.
+
 **Channel pages:** every video card shows the channel's avatar left of the
 title; tap it for the channel page (banner, avatar, handle, subscribers,
 video count, description), with **Videos** (Latest / Popular / Oldest),

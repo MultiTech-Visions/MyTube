@@ -66,6 +66,7 @@ const guard = (fn) => (...args) => Promise.resolve().then(() => fn(...args)).cat
 // ---------------------------------------------------------------------------
 const ui = {
   view: 'home',
+  tvStatus: {}, // screenId -> last availability answer { online, status } or { error }
   feed: { items: [], continuation: null, loading: false, loaded: false, signedIn: null, ytDown: null },
   search: { q: '', items: [], continuation: null, loading: false },
   watch: { videoId: null, data: null, loading: false, related: [], relatedContinuation: null },
@@ -95,8 +96,7 @@ const remote = new Remote({
   getAds: () => store.settings.ads,
   getQueue: () => store.queue.items.map((it) => it.videoId),
   setScreen: (screen) => {
-    store.settings.screen = screen;
-    store.saveSettings();
+    store.saveScreen(screen); // a newly linked TV, or a refreshed token for a known one
     renderTvView();
   },
 });
@@ -1296,7 +1296,7 @@ $('#mini-next').addEventListener('click', guard(() => remote.next()));
 async function togglePlay() {
   if (!remote.connected) {
     // Reconnect and then do what was asked, instead of making you go to the TV tab first.
-    if (!store.settings.screen) throw new Error('No TV is linked yet. Open the TV tab to link your Xbox.');
+    if (!store.settings.screen) throw new Error('No TV is linked yet. Open the TV tab to link one.');
     toast('Reconnecting to the TV…');
     debug.log('app', 'play/pause pressed while disconnected: reconnecting first');
     ui.shutDown = false;
@@ -2565,8 +2565,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') prewarm();
   debug.log('app', `app ${document.visibilityState}`, { status: remote.status, tvVideo: remote.player.videoId, state: remote.player.state });
   if (document.visibilityState !== 'visible') return;
-  if (remote.connected) remote.resume().catch(showError);
-  else if (store.settings.screen && store.settings.autoConnect && !ui.shutDown) remote.connect().catch(showError);
+  wakeTv().catch(showError);
 });
 window.addEventListener('error', (e) => debug.log('error', `uncaught: ${e.message}`, e.error && e.error.stack ? e.error.stack.split('\n').slice(0, 4).join(' | ') : undefined));
 window.addEventListener('unhandledrejection', (e) => debug.log('error', `unhandled rejection: ${e.reason && e.reason.message ? e.reason.message : String(e.reason)}`));
@@ -2579,6 +2578,7 @@ function debugContext() {
   return {
     remoteStatus: `${remote.status}${remote.statusDetail ? ` (${remote.statusDetail})` : ''}`,
     screen: screen ? { name: screen.name, screenId: screen.screenId, tokenExpires: screen.expiration ? new Date(screen.expiration).toISOString() : null } : null,
+    linkedTvs: store.settings.screens.map((x) => x.name),
     screenName: remote.screenName,
     deviceName: store.settings.deviceName,
     cookies: store.settings.cookies ? 'present' : 'none',
@@ -2635,35 +2635,51 @@ function renderTvView() {
   const screen = s.screen;
   const panels = [];
 
-  // --- TV panel
-  if (screen) {
+  // --- TVs: every linked one, which is in use, and which are on
+  if (s.screens.length) {
     const statusText = remote.connected ? 'Connected' : remote.status === 'connecting' ? 'Connecting…' : remote.statusDetail ? `Disconnected — ${remote.statusDetail}` : 'Disconnected';
+    const tvRow = (tv) => {
+      const inUse = screen && tv.screenId === screen.screenId;
+      const st = ui.tvStatus[tv.screenId];
+      const reach = !st ? 'not checked yet' : st.error ? `could not check (${st.error})` : st.online ? 'on' : `not on (YouTube: "${st.status}")`;
+      return el('div', { class: 'tune-row' },
+        el('span', { class: 'dot', style: inUse && remote.connected ? 'background:var(--green)' : st && st.online ? 'background:var(--amber)' : '' }),
+        el('div', { class: 'tune-name wrap' }, inUse && remote.screenName ? remote.screenName : tv.name, el('small', {}, inUse ? `In use · ${statusText}` : reach)),
+        el('div', { class: 'tune-btns' },
+          inUse ? null : el('button', { class: 'chip', onclick: guard(() => useTv(tv.screenId, 'chosen in the TV tab')) }, 'Use'),
+          el('button', { class: 'chip danger-text', onclick: guard(() => forgetTv(tv)) }, 'Forget')
+        )
+      );
+    };
     panels.push(
       el('div', { class: 'panel' },
-        el('h3', {}, el('span', { class: `dot ${remote.connected ? 'connected' : ''}`, style: remote.connected ? 'background:var(--green)' : '' }), remote.screenName || screen.name),
-        el('p', { class: remote.connected ? 'ok' : remote.statusDetail ? 'bad' : '' }, statusText),
-        el('div', { class: 'kv' }, 'Token valid until', el('b', {}, screen.expiration ? new Date(screen.expiration).toLocaleString() : 'unknown')),
+        el('h3', {}, s.screens.length > 1 ? 'Your TVs' : 'Your TV'),
+        ...s.screens.map(tvRow),
         el('div', { class: 'row' },
           remote.connected
             ? el('button', { class: 'btn ghost danger', onclick: guard(shutDown) }, 'Done — shut down')
             : el('button', { class: 'btn primary', disabled: remote.status === 'connecting', onclick: guard(() => remote.connect()) }, 'Connect'),
-          el('button', { class: 'btn ghost', onclick: guard(checkAvailability) }, 'Is the TV online?'),
-          el('button', { class: 'btn ghost danger', onclick: guard(forgetTv) }, 'Forget TV')
+          el('button', { class: 'btn ghost', onclick: guard(() => pickTv({ manual: true })) }, s.screens.length > 1 ? 'Check which TV is on' : 'Is the TV on?')
         ),
-        el('label', { class: 'toggle', style: 'margin-top:12px' }, el('input', { type: 'checkbox', checked: s.autoConnect, onchange: (e) => { s.autoConnect = e.target.checked; store.saveSettings(); } }), el('span'), 'Connect automatically when the app opens')
+        s.screens.length > 1
+          ? el('label', { class: 'toggle', style: 'margin-top:12px' }, el('input', { type: 'checkbox', checked: s.autoPickTv, onchange: (e) => { s.autoPickTv = e.target.checked; store.saveSettings(); debug.log('app', `setting autoPickTv = ${s.autoPickTv}`); } }), el('span'), 'Use whichever TV is on')
+          : null,
+        el('label', { class: 'toggle', style: 'margin-top:12px' }, el('input', { type: 'checkbox', checked: s.autoConnect, onchange: (e) => { s.autoConnect = e.target.checked; store.saveSettings(); } }), el('span'), 'Connect automatically when the app opens'),
+        screen ? el('div', { class: 'kv', style: 'margin-top:8px' }, 'Token valid until', el('b', {}, screen.expiration ? new Date(screen.expiration).toLocaleString() : 'unknown')) : null
       )
     );
-  } else {
+  }
+  {
     const input = el('input', { class: 'field code-field', inputmode: 'numeric', autocomplete: 'off', placeholder: '000 000 000 000', maxlength: '15' });
     panels.push(
       el('div', { class: 'panel' },
-        el('h3', {}, 'Link your Xbox'),
+        el('h3', {}, s.screens.length ? 'Add another TV' : 'Link your TV'),
         el('ol', { class: 'steps' },
-          el('li', {}, 'On the Xbox open YouTube → Settings (gear) → ', el('b', {}, 'Link with TV code'), '.'),
-          el('li', {}, 'Type the 12-digit code below. You only do this once.')
+          el('li', {}, 'On the TV (Xbox, smart TV, streaming stick) open YouTube → Settings (gear) → ', el('b', {}, 'Link with TV code'), '.'),
+          el('li', {}, 'Type the 12-digit code below. You only do this once per TV.')
         ),
         el('div', { style: 'margin-top:12px' }, input),
-        el('div', { class: 'row' }, el('button', { class: 'btn primary', onclick: guard(async () => { await remote.pair(input.value); toast('TV linked'); renderTvView(); await remote.connect(); }) }, 'Link TV'))
+        el('div', { class: 'row' }, el('button', { class: 'btn primary', onclick: guard(() => linkTv(input.value)) }, 'Link TV'))
       )
     );
   }
@@ -3070,18 +3086,110 @@ function renderTuneView() {
   resolveChannels([...pinned, ...blocked, ...shown]).catch(showError);
 }
 
-async function checkAvailability() {
-  const res = await api('/api/lounge/availability', { method: 'POST', body: { loungeToken: store.settings.screen.loungeToken } });
-  toast(res.online ? 'The TV is online and reachable.' : `YouTube reports the TV as "${res.status}". Open the YouTube app on the Xbox.`, { error: !res.online });
+/** Links a TV by its code, makes it the one in use and connects to it. */
+async function linkTv(code) {
+  const screen = await remote.pair(code); // stored through the Remote's setScreen
+  debug.log('app', `TV: linked ${screen.name}`);
+  toast(`Linked ${screen.name}`);
+  ui.shutDown = false;
+  await useTv(screen.screenId, 'just linked', { force: true });
 }
-async function forgetTv() {
-  if (!confirm('Forget this TV? You will need the TV code again.')) return;
-  if (remote.connected) await remote.disconnect();
-  store.settings.screen = null;
-  store.saveSettings();
+/**
+ * Makes a linked TV the one in use and connects to it. The phone's queue stays as it is; the
+ * server's connection to the TV used before is closed.
+ */
+async function useTv(screenId, why, { force = false } = {}) {
+  const before = store.settings.screen;
+  const tv = store.settings.screens.find((x) => x.screenId === screenId);
+  if (!tv) throw new Error('That TV is not linked any more');
+  if (before && before.screenId === screenId && !force) {
+    if (!remote.connected) await remote.connect();
+    return;
+  }
+  debug.log('app', `TV: switching to ${tv.name} (${why})`, { from: before ? before.name : null });
+  if (before && before.screenId !== screenId) {
+    if (remote.session) await remote.disconnect();
+    else {
+      // Not attached right now, but the server may still hold a connection to the old TV.
+      try {
+        await api('/api/remote/close', { method: 'POST', body: { screenId: before.screenId } });
+      } catch (e) {
+        if (e.code !== 'SESSION_GONE') throw e;
+      }
+    }
+  }
+  store.useScreen(screenId);
   ui.owned = false;
+  ui.stale = false;
+  Q.listId = null; // that was the other TV's list
+  saveQueue();
   renderTvChip();
   renderTvView();
+  toast(`Using ${tv.name}`);
+  await remote.connect();
+}
+/** Asks the server which linked TVs are on. Fills ui.tvStatus and stores any refreshed token. */
+async function checkTvs() {
+  const res = await api('/api/lounge/availability', { method: 'POST', body: { screens: store.settings.screens.map((x) => ({ screenId: x.screenId, loungeToken: x.loungeToken })) } });
+  tvCheckedAt = Date.now();
+  for (const r of res.screens) {
+    ui.tvStatus[r.screenId] = r;
+    const saved = store.settings.screens.find((x) => x.screenId === r.screenId);
+    if (saved && r.loungeToken && r.loungeToken !== saved.loungeToken) store.saveScreen({ ...saved, loungeToken: r.loungeToken, ...(r.expiration ? { expiration: r.expiration } : {}) });
+  }
+  const name = (id) => store.settings.screens.find((x) => x.screenId === id).name;
+  debug.log('app', `TV check: ${res.screens.map((r) => `${name(r.screenId)} ${r.error ? `error (${r.error})` : r.status}`).join(', ')}`);
+  if (ui.view === 'tv') renderTvView();
+  return res.screens;
+}
+const TV_CHECK_EVERY_MS = 30000;
+let tvCheckedAt = 0;
+/**
+ * With several TVs linked: if the one in use is off and exactly one other is on, switch to it.
+ * Runs when the app opens or comes back to the front (`manual`: the button; always checks and
+ * says what it found). Left alone while the TV in use is plainly on, i.e. playing something.
+ */
+async function pickTv({ manual = false } = {}) {
+  const s = store.settings;
+  if (s.screens.length === 0) return;
+  if (!manual) {
+    if (s.screens.length < 2 || !s.autoPickTv || !s.autoConnect || ui.shutDown) return;
+    if (remote.connected && remote.player.videoId) return;
+    if (Date.now() - tvCheckedAt < TV_CHECK_EVERY_MS) return;
+  }
+  const status = await checkTvs();
+  const inUse = s.screen ? status.find((r) => r.screenId === s.screen.screenId) : null;
+  const othersOn = status.filter((r) => r.online === true && !(s.screen && r.screenId === s.screen.screenId));
+  const nameOf = (r) => s.screens.find((x) => x.screenId === r.screenId).name;
+  if (inUse && inUse.online === true) {
+    if (manual) toast(`${nameOf(inUse)} is on.`);
+    return;
+  }
+  if (othersOn.length === 1 && (s.autoPickTv || manual)) {
+    await useTv(othersOn[0].screenId, 'it is the TV that is on');
+    return;
+  }
+  if (!manual) return;
+  if (othersOn.length) toast('More than one other TV is on. Tap Use on the one you want.', { error: true });
+  else if (s.screens.length === 1) toast(`${s.screens[0].name} is not on${inUse && inUse.error ? ` (could not check: ${inUse.error})` : ''}. Open the YouTube app on it.`, { error: true });
+  else toast('None of your TVs is on. Open the YouTube app on the one you want.', { error: true });
+}
+async function forgetTv(tv) {
+  if (!confirm(`Forget ${tv.name}? You will need its TV code to link it again.`)) return;
+  const wasInUse = store.settings.screen && store.settings.screen.screenId === tv.screenId;
+  if (wasInUse && remote.session) await remote.disconnect();
+  store.forgetScreen(tv.screenId);
+  delete ui.tvStatus[tv.screenId];
+  debug.log('app', `TV: forgot ${tv.name}`);
+  if (wasInUse) ui.owned = false;
+  renderTvChip();
+  renderTvView();
+}
+/** App opened or back in front: pick the TV that is on (several linked), then connect or resume. */
+async function wakeTv() {
+  if (remote.connected) await remote.resume();
+  await pickTv();
+  if (!remote.connected && remote.status !== 'connecting' && store.settings.screen && store.settings.autoConnect && !ui.shutDown) await remote.connect();
 }
 
 // ---------------------------------------------------------------------------
@@ -3094,4 +3202,4 @@ renderTvChip();
 renderMini();
 renderQueue();
 showView('home');
-if (store.settings.screen && store.settings.autoConnect) remote.connect().catch(showError);
+wakeTv().catch(showError);

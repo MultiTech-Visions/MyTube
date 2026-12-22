@@ -92,12 +92,37 @@ export const store = {
   settings: load(KEYS.settings, {
     deviceName: 'MyTube Remote',
     cookies: '',
-    screen: null, // { screenId, loungeToken, name, expiration }
+    screen: null, // the TV in use: { screenId, loungeToken, name, expiration }
+    screens: [], // every linked TV (the one in use included)
+    autoPickTv: true, // with several TVs linked, use whichever is on
     autoConnect: true,
     ads: null, // filled in below
   }),
   saveSettings() {
     save(KEYS.settings, this.settings);
+  },
+  /** Adds a linked TV or updates it (a refreshed token). The first TV linked becomes the one in use. */
+  saveScreen(screen) {
+    const st = this.settings;
+    const i = st.screens.findIndex((x) => x.screenId === screen.screenId);
+    if (i === -1) st.screens.push(screen);
+    else st.screens[i] = screen;
+    if (!st.screen || st.screen.screenId === screen.screenId) st.screen = screen;
+    this.saveSettings();
+  },
+  /** Makes a linked TV the one in use. */
+  useScreen(screenId) {
+    const screen = this.settings.screens.find((x) => x.screenId === screenId);
+    if (!screen) throw new Error(`No linked TV with id ${screenId}`);
+    this.settings.screen = screen;
+    this.saveSettings();
+  },
+  /** Unlinks a TV. If it was the one in use, the first remaining TV takes over (or none). */
+  forgetScreen(screenId) {
+    const st = this.settings;
+    st.screens = st.screens.filter((x) => x.screenId !== screenId);
+    if (st.screen && st.screen.screenId === screenId) st.screen = st.screens.length ? st.screens[0] : null;
+    this.saveSettings();
   },
 
   /** items: [{ videoId, title, channel, duration, thumbnail }], currentIndex: -1 when nothing is current. */
@@ -330,5 +355,13 @@ if (!store.settings.historyMovedOnce) {
   await watchHistory.noteMany(old); // stored for certain before the old list is dropped
   localStorage.removeItem('mytube.seen');
   store.settings.historyMovedOnce = true;
+  store.saveSettings();
+}
+
+// Several TVs can be linked now. Settings saved before that hold a single TV, which becomes the
+// first (and only) entry of the list.
+if (!('screens' in store.settings)) {
+  store.settings.screens = store.settings.screen ? [store.settings.screen] : [];
+  store.settings.autoPickTv = true;
   store.saveSettings();
 }
