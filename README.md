@@ -71,6 +71,11 @@ with its own topics, blocks, pins, starting videos, don't-use list, mix and
 profile. With more than one profile a switcher also shows at the top of
 Home; switching rebuilds Home from that profile.
 
+**Captions stay off.** The TV reports its caption track whenever it changes;
+when that report says captions are showing, the server turns them off again
+(`setSubtitlesTrack` with only the video id, as YouTube's own remote does).
+On by default, switch in the TV tab → Captions.
+
 **Several TVs.** Link each TV once with its own code (TV tab → Add another
 TV); any device whose YouTube app offers "Link with TV code" works, not only
 the Xbox. The TV tab lists them with which one is in use and which are on.

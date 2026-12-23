@@ -42,6 +42,7 @@ export const AD_DEFAULTS = {
   dodgeExit: true, // leave the player (stopVideo) before reloading, like pressing B on the Xbox
   dodgeMax: 2, // give up after this many reloads within one ad break
   dodgeOffset: -2, // where to come back relative to the moment the ad cut in: negative = that many seconds earlier
+  captionsOff: true, // turn closed captions off whenever the TV reports them on
   keepAwake: false, // experimental: ping the TV every few seconds while a video is loaded (did not make the Xbox quicker)
   muteAds: false, // mute the TV while an ad plays, unmute after
   sponsorBlock: false, // seek past community-marked sponsor segments (SponsorBlock)

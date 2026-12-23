@@ -136,6 +136,7 @@ function adsFrom(body) {
     throw new HttpError(400, 'BAD_REQUEST', `ads.dodgeAfter must be a number of seconds >= 0 (got ${JSON.stringify(ads.dodgeAfter)})`);
   }
   if (typeof ads.dodgeOffset !== 'number' || !Number.isFinite(ads.dodgeOffset)) throw new HttpError(400, 'BAD_REQUEST', `ads.dodgeOffset must be a number of seconds (got ${JSON.stringify(ads.dodgeOffset)})`);
+  if (typeof ads.captionsOff !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', `ads.captionsOff must be true or false (got ${JSON.stringify(ads.captionsOff)})`);
   if (typeof ads.keepAwake !== 'boolean') throw new HttpError(400, 'BAD_REQUEST', `ads.keepAwake must be true or false (got ${JSON.stringify(ads.keepAwake)})`);
   return ads;
 }
@@ -268,8 +269,10 @@ async function api(req, res) {
     case 'POST /api/remote/settings': {
       const body = jsonBody(req);
       const s = tv.get(requireString(body, 'screenId', 'body'));
+      const captionsWereOff = s.ads.captionsOff;
       s.ads = { ...adsFrom(body) };
       s.log('ad settings updated', s.ads);
+      if (s.ads.captionsOff && !captionsWereOff) s.checkCaptions(); // just switched on: apply it to what is playing
       return sendJson(res, 200, { ok: true });
     }
     case 'POST /api/remote/dodge': {

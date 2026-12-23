@@ -2731,6 +2731,12 @@ function renderTvView() {
   const cats = ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'preview', 'music_offtopic'];
   panels.push(
     el('div', { class: 'panel' },
+      el('h3', {}, 'Captions'),
+      row('captionsOff', 'Keep captions off', 'Whenever the TV reports closed captions showing, they are turned off again. Works with the phone asleep. Turn this off if you want captions.')
+    )
+  );
+  panels.push(
+    el('div', { class: 'panel' },
       el('h3', {}, 'Ads'),
       row('autoSkip', 'Skip ads automatically', 'Sends Skip the instant the TV reports the skip button is enabled.'),
       row('dodge', 'Dodge unskippable ads by reloading', 'Your trick: reload the video where the ad cut in (see "Come back at") and force a seek there. An ad the TV already reports as skippable is skipped instead.'),
